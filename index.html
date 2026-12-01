@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-cn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#efe8d9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1a17" media="(prefers-color-scheme: dark)">
+<title>入口</title>
+<meta name="description" content="原上草、荒原、给养。">
+<link rel="icon" href="/yuanshangcao/favicon.ico?v=4" sizes="any">
+<link rel="apple-touch-icon" href="/yuanshangcao/apple-touch-icon.png?v=4">
+<style>
+@font-face { font-family: "Work Sans"; src: url("/yuanshangcao/fonts/WorkSans.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("/yuanshangcao/fonts/IBMPlexMono-Light.woff2") format("woff2"); font-weight: 300; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("/yuanshangcao/fonts/IBMPlexMono-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+:root {
+  --paper: #efe8d9; --ink: #3a352e; --strong: #1c1915; --muted: #918877; --line: #d8cebb;
+  --mono: "IBM Plex Mono", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", monospace;
+  --sans: "Work Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background-color: var(--paper); color: var(--ink);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .3 0 0 0 0 .22 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.16'/%3E%3C/svg%3E");
+  font-family: var(--mono); font-weight: 300; font-size: 11px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  display: flex; align-items: center;
+}
+main { width: 100%; max-width: 640px; padding: 48px clamp(20px, 8vw, 96px); }
+ul { list-style: none; margin: 0; padding: 0; }
+li a {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+  padding: 18px 0; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none;
+}
+li:first-child a { border-top: 1px solid var(--line); }
+.name { font-family: var(--sans); font-size: clamp(20px, 2.4vw, 26px); font-weight: 300; letter-spacing: .03em; }
+.en { margin-left: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: .04em; }
+.go { flex-shrink: 0; font-size: 11px; color: var(--muted); }
+li a:hover .name { color: var(--strong); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1px; }
+li a:hover .go { color: var(--strong); }
+::selection { background: #e0d4bb; color: var(--strong); }
+
+/* 系统深色模式：夜里的纸 */
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #1c1a17; --ink: #ddd5c7; --strong: #f3ede2; --muted: #8b8376; --line: #36322c; }
+  body { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .9 0 0 0 0 .85 0 0 0 0 .75 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.06'/%3E%3C/svg%3E"); }
+  ::selection { background: #3d372e; color: var(--strong); }
+}
+</style>
+</head>
+<body>
+<main>
+  <ul>
+    <li><a href="/yuanshangcao/"><span><span class="name">原上草</span><span class="en">Writing</span></span><span class="go">→</span></a></li>
+    <li><a href="https://rans-photograph.webflow.io/"><span><span class="name">荒原</span><span class="en">Photography</span></span><span class="go">↗</span></a></li>
+    <li><a href="/traces/"><span><span class="name">给养</span><span class="en">Traces</span></span><span class="go">→</span></a></li>
+  </ul>
+</main>
+</body>
+</html>
