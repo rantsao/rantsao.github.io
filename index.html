@@ -42,6 +42,13 @@ li:first-child a { border-top: 1px solid var(--line); }
 li a:hover .name { color: var(--strong); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1px; }
 li a:hover .go { color: var(--strong); }
 ::selection { background: #e0d4bb; color: var(--strong); }
+.foot { margin: 28px 0 0; color: var(--muted); letter-spacing: .04em; }
+
+/* 手机：整体往上提一点，不压在正中间 */
+@media (max-width: 640px) {
+  body { align-items: flex-start; }
+  main { padding-top: 20vh; }
+}
 
 /* 系统深色模式：夜里的纸 */
 @media (prefers-color-scheme: dark) {
@@ -58,6 +65,7 @@ li a:hover .go { color: var(--strong); }
     <li><a href="/yuanshangcao/"><span><span class="name">原上草</span><span class="en">Writing</span></span><span class="go">→</span></a></li>
     <li><a href="/traces/"><span><span class="name">给养</span><span class="en">Traces</span></span><span class="go">→</span></a></li>
   </ul>
+  <p class="foot">© 2026 Ran</p>
 </main>
 </body>
 </html>
