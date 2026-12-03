@@ -21,7 +21,8 @@
   --sans: "Work Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
 }
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+html, body { margin: 0; }
+body { min-height: 100vh; min-height: 100svh; }
 body {
   margin: 0; background-color: var(--paper); color: var(--ink);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .3 0 0 0 0 .22 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.16'/%3E%3C/svg%3E");
@@ -47,7 +48,7 @@ li a:hover .go { color: var(--strong); }
 .ack p { margin: 0 0 8px; }
 
 /* 手机：整体往上提一点，不压在正中间 */
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-height: 520px) {
   body { align-items: flex-start; }
   main { padding-top: 20vh; }
 }
