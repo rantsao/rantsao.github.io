@@ -79,12 +79,16 @@ li a:hover .go { color: var(--strong); }
     <li><a href="/yuanshangcao/"><span><span class="name">原上草</span><span class="en">Writing</span></span><span class="go">→</span></a></li>
     <li><a href="/traces/"><span><span class="name">给养</span><span class="en">Traces</span></span><span class="go">→</span></a></li>
   </ul>
-  <p class="foot">© 2026 Ran</p>
+  <p class="foot">© <span id="year">2026</span> Ran</p>
   <div class="ack">
     <p lang="en">I acknowledge all Aboriginal people of the Kulin Nation as the Traditional Custodians of the land I live and work on (Naarm/Melbourne). I pay my respects to their Elders past, present and emerging, and recognise their ongoing cultural and creative contributions.</p>
     <p>我承认库林族联盟（Kulin Nation）的所有原住民，是我生活与工作的这片土地（Naarm／墨尔本）的传统守护者。我向他们过去、现在与未来的长者致敬，并感激他们在文化与创作上延续至今的贡献。</p>
   </div>
 </main>
 <script data-goatcounter="https://rantsao.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script>
+/* 页脚年份：按墨尔本时间显示当年，跨年自动更新 */
+document.getElementById('year').textContent = new Date().toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', year: 'numeric' });
+</script>
 </body>
 </html>
