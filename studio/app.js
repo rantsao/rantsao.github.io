@@ -159,16 +159,14 @@ async function homeView() {
     return h('li', {}, h('div', {}, out(s.name, s.url, 'big'), h('span', { className: 'muted' }, ' ' + s.kind)), st);
   });
   const all = await pieces();
-  return [
+  return h('div', { className: 'split' }, h('div', {},
     h('div', { className: 'row quick' }, link('写新的', '#/new/poems', 'button primary'), link('加照片', '#/photos/selected', 'button'), btn('同步给养', e => syncTraces(e.target))),
-    h('ul', { className: 'sites' }, lines),
+    h('ul', { className: 'sites' }, lines)), h('div', {},
     await unfinished(all),
-    h('h2', {}, '最近写的'), list(all.filter(p => !p.draft && p.section).slice(0, 6))
-  ];
+    h('h2', {}, '最近写的'), list(all.filter(p => !p.draft && p.section).slice(0, 8))));
 }
 
 /* ---------- 写作 ---------- */
-let mdMode = false;
 async function pieces(force) {
   const files = await W.load(force);
   const paths = [...files.keys()].filter(p => /^content\/.+\.md$/.test(p) && !p.endsWith('_index.md'));
@@ -196,7 +194,7 @@ async function unfinished(all) {
   return rows.length ? [h('h2', {}, '没写完的'), list(rows)] : null;
 }
 async function writingView(section) {
-  const all = await pieces(), books = (await folders()).filter(f => f.book), box = h('div');
+  const all = await pieces(), books = (await folders()).filter(f => f.book), box = h('div', { className: 'groups' });
   const q = h('input', { type: 'search', placeholder: '搜标题和正文', 'aria-label': '搜标题和正文', oninput: draw });
   function draw() {
     const w = q.value.trim().toLowerCase(), hit = all.filter(p => !p.draft && (!section || p.section === section) && (!w || (p.title + '\n' + p.body).toLowerCase().includes(w)));
@@ -312,24 +310,27 @@ async function editor(id, folder) {
     });
   }
 
-  const view = h('div', { hidden: true }), panel = h('div', {}, title, body);
-  const toggle = btn('预览', () => {
-    mdMode = view.hidden; view.hidden = !mdMode; panel.hidden = mdMode; toggle.textContent = mdMode ? '继续写' : '预览';
-    if (mdMode) view.replaceChildren(h('article', { className: 'piece ' + rec.folder.split('/')[0] }, h('h1', {}, f.title), !page && h('p', { className: 'muted' }, f.date.replace(/-/g, '.') + (f.place ? ' · ' + f.place : '')), markdown(body.value)));
+  const view = h('div', { className: 'view', hidden: true }), panel = h('div', { className: 'paper' }, title, body);
+  const render = () => view.replaceChildren(h('article', { className: 'piece ' + rec.folder.split('/')[0] }, h('h1', {}, f.title), !page && h('p', { className: 'muted' }, f.date.replace(/-/g, '.') + (f.place ? ' · ' + f.place : '')), markdown(body.value)));
+  let soon; panel.addEventListener('input', () => { if (!view.hidden) { clearTimeout(soon); soon = setTimeout(render, 200); } });   // 宽屏上边写边看
+  const desk = h('div', { className: 'desk' }), toggle = btn('预览', () => {
+    const on = view.hidden; view.hidden = !on; desk.classList.toggle('viewing', on); toggle.textContent = on ? '收起预览' : '预览';
+    if (on) render();
   });
   note.textContent = count(); leave = flush;
   setTimeout(() => { if (isNew && !f.title) title.focus(); });
+  desk.append(panel, view, h('aside', {},
+    !page ? h('div', { className: 'grid' }, isNew ? field('放在', place) : [], field('写作日期', bind('date', { type: 'date' })), weightField) : '',
+    !page ? h('details', {}, h('summary', {}, '更多'), slugField, field('地点', bind('place', { placeholder: '可不填' })), field('简介', bind('description', { placeholder: '可不填' })),
+      field('标签', bind('tags', { placeholder: '用逗号隔开' })), field('编辑日期', bind('lastmod', { type: 'date' }), '不填就按最后一次上传自动算')) : '',
+    h('details', {}, h('summary', {}, '排版提示'), h('ul', { className: 'hint' }, h('li', {}, '诗：换行就是换行，空一行是分节。'), h('li', {}, '小说、散文：空一行是分段；单独一行 --- 是场景分隔。'), h('li', {}, '*斜体*　**加粗**　> 引用　### 小标题'))),
+    !page ? h('div', { className: 'row foot' }, live && btn('收回成草稿', async e => { const b = e.target; if (await ask(`把《${f.title}》从网站上收回？会变成草稿，之后可以再发布。`, '收回')) upload(b, true); }), btn(isNew ? '丢掉' : '删除', e => remove(e.target), 'danger')) : ''));
   return [
     h('header', { className: 'bar' }, h('div', { className: 'row' }, note), h('div', { className: 'row' }, toggle,
       !live && !page && btn('存草稿', e => upload(e.target, true)), btn(live ? '更新' : '发布', e => upload(e.target, false), 'primary'))),
     saved && !isNew && h('p', { className: 'notice' }, '接着上次没上传的修改。 ', btn('放弃修改', async () => { if (await ask('恢复成网站上的版本？', '放弃修改', { danger: true })) { gone = true; clearTimeout(timer); await chain; Local.del(id); dirty = false; route(); } }, 'plain')),
     isDraft && h('p', { className: 'notice' }, '草稿：存在私有仓库里，网站上看不到。'),
-    panel, view,
-    !page && h('div', { className: 'grid' }, isNew ? field('放在', place) : null, field('写作日期', bind('date', { type: 'date' })), weightField),
-    !page && h('details', {}, h('summary', {}, '更多'), slugField, field('地点', bind('place', { placeholder: '可不填' })), field('简介', bind('description', { placeholder: '可不填' })),
-      field('标签', bind('tags', { placeholder: '用逗号隔开' })), field('编辑日期', bind('lastmod', { type: 'date' }), '不填就按最后一次上传自动算')),
-    h('details', {}, h('summary', {}, '排版提示'), h('ul', { className: 'hint' }, h('li', {}, '诗：换行就是换行，空一行是分节。'), h('li', {}, '小说、散文：空一行是分段；单独一行 --- 是场景分隔。'), h('li', {}, '*斜体*　**加粗**　> 引用　### 小标题'))),
-    !page && h('div', { className: 'row foot' }, live && btn('收回成草稿', async e => { const b = e.target; if (await ask(`把《${f.title}》从网站上收回？会变成草稿，之后可以再发布。`, '收回')) upload(b, true); }), btn(isNew ? '丢掉' : '删除', e => remove(e.target), 'danger'))
+    desk
   ];
 }
 /* 预览：跟网站一样换行；去掉会执行的东西 */
@@ -514,16 +515,23 @@ async function tracesView() {
     make: (a, b) => a && b && !/[=#]/.test(a + b) ? `${a} = ${b}` : { error: '两边都要填，不能有 = 和 #' },
     show: l => l.split('#')[0].trim() });
   return [head('给养', out('看网站', SITES.traces.url, 'button'), btn('现在同步', e => syncTraces(e.target), 'primary')), run,
-    h('p', { className: 'hint' }, '看过的、读过的、听过的会自动从 Trakt、NeoDB 和 ListenBrainz 同步过来。刚标记完想马上看到，就点「现在同步」。'), black, alias];
+    h('p', { className: 'hint' }, '看过的、读过的、听过的会自动从 Trakt、NeoDB 和 ListenBrainz 同步过来。刚标记完想马上看到，就点「现在同步」。'), h('div', { className: 'split' }, black, alias)];
 }
 
 /* ---------- 设置 ---------- */
+function themeChips() {
+  const box = h('div', { className: 'row' });
+  const draw = () => box.replaceChildren(...[['auto', '自动'], ['light', '浅色'], ['dark', '深色']].map(([k, t]) => btn(t, () => { Theme.set(k); draw(); box.querySelector('.primary').focus(); }, Theme.get() === k ? 'primary' : '', { ariaPressed: String(Theme.get() === k) })));
+  draw();
+  return [box, h('p', { className: 'hint' }, '自动：跟着手机或电脑的深浅色设置变。')];
+}
 let installer;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e; if (here === '#/settings') route(); });
 function settingsView() {
   const t = secret('token', 'off', { placeholder: 'github_pat_…' });
   const save = btn('换上', () => busy(save, async () => { await checkToken(t.value.trim()); await Vault.replaceToken(t.value.trim()); t.value = ''; status('令牌换好了'); }), 'primary');
   return [head('设置', btn('锁上', async () => { if (dirty) return; Vault.key = Vault.token = null; location.reload(); })),
+    h('h2', {}, '深浅色'), themeChips(),
     installer && h('div', { className: 'row' }, btn('装到桌面', async () => { await installer.prompt(); installer = null; route(); }, 'primary')),
     h('h2', {}, '换 GitHub 令牌'), tokenHelp(), field('新令牌', t), h('div', { className: 'row' }, save),
     h('h2', {}, '这台设备'), h('p', { className: 'hint' }, '令牌和没上传的稿子只存在这台设备上，用你的密码加密。不再用这台设备时，把它们清掉。'),
