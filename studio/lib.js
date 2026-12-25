@@ -1,0 +1,192 @@
+'use strict';
+/* 底层：加密存储、GitHub 提交、文件开头（front matter）的读写。界面在 app.js。 */
+
+const OWNER = 'rantsao';
+const API = 'https://api.github.com';
+const TZ = 'Australia/Melbourne';
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+
+/* ---------- 加密：令牌和没上传的稿子都用密码加密后才存进浏览器 ---------- */
+const enc = new TextEncoder(), dec = new TextDecoder();
+const toB64 = bytes => { let s = ''; const b = new Uint8Array(bytes); for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
+const fromB64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
+
+const Vault = {
+  key: null, token: null,
+  exists: () => !!localStorage.getItem('studio:vault'),
+  async derive(pass, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  },
+  async seal(value) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    return toB64(iv) + '.' + toB64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, enc.encode(JSON.stringify(value))));
+  },
+  async open(text) {
+    const [iv, data] = text.split('.').map(fromB64);
+    return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, this.key, data)));
+  },
+  async create(token, pass) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    this.key = await this.derive(pass, salt); this.token = token;
+    localStorage.setItem('studio:vault', JSON.stringify({ salt: toB64(salt), token: await this.seal(token) }));
+  },
+  async unlock(pass) {
+    const v = JSON.parse(localStorage.getItem('studio:vault'));
+    this.key = await this.derive(pass, fromB64(v.salt));
+    try { this.token = await this.open(v.token); } catch { this.key = null; throw new Error('密码不对'); }
+  },
+  async replaceToken(token) {
+    const v = JSON.parse(localStorage.getItem('studio:vault'));
+    v.token = await this.seal(token); this.token = token;
+    localStorage.setItem('studio:vault', JSON.stringify(v));
+  },
+  wipe() { Object.keys(localStorage).filter(k => k.startsWith('studio:')).forEach(k => localStorage.removeItem(k)); this.key = this.token = null; }
+};
+
+/* 本机草稿：写到一半自动存在这台设备上 */
+const Local = {
+  keys: () => Object.keys(localStorage).filter(k => k.startsWith('studio:draft:')).map(k => k.slice(13)),
+  async get(id) { const s = localStorage.getItem('studio:draft:' + id); if (!s) return null; try { return await Vault.open(s); } catch { return null; } },
+  async set(id, value) { localStorage.setItem('studio:draft:' + id, await Vault.seal(value)); },
+  del(id) { localStorage.removeItem('studio:draft:' + id); }
+};
+
+/* ---------- GitHub ---------- */
+class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+async function gh(path, { method = 'GET', body, raw, token } = {}) {
+  let r;
+  try {
+    r = await fetch(API + path, {
+      method, cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + (token || Vault.token), Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      body: body && JSON.stringify(body)
+    });
+  } catch { throw new ApiError(0, '连不上 GitHub，检查一下网络'); }
+  if (r.ok) return raw ? r.blob() : r.status === 204 ? null : r.json();
+  const detail = (await r.json().catch(() => ({}))).message || '';
+  const msg = r.status === 401 ? '令牌失效或过期了，到「设置」里换一个新的'
+    : r.status === 403 && /rate limit/i.test(detail) ? 'GitHub 请求太频繁，过一会儿再试'
+    : r.status === 403 ? '令牌没有这个权限（需要 Contents 和 Actions 的读写权限）'
+    : r.status === 404 ? '找不到，或者令牌没有包含这个仓库' : `GitHub 出错（${r.status}）${detail}`;
+  throw new ApiError(r.status, msg);
+}
+
+class Repo {
+  constructor(name) { this.name = name; this.base = `/repos/${OWNER}/${name}`; this.files = null; this.texts = new Map(); this.blobs = new Map(); }
+  async tree(commit) {
+    const c = await gh(`${this.base}/git/commits/${commit}`);
+    const t = await gh(`${this.base}/git/trees/${c.tree.sha}?recursive=1`);
+    if (t.truncated) throw new Error('仓库文件太多，读不全');
+    return { sha: c.tree.sha, files: new Map(t.tree.filter(x => x.type === 'blob').map(x => [x.path, { sha: x.sha, size: x.size }])) };
+  }
+  async head() { return (await gh(`${this.base}/git/ref/heads/main`)).object.sha; }
+  async load(force) { if (!this.files || force) this.files = (await this.tree(await this.head())).files; return this.files; }
+  async text(path) {
+    const f = (await this.load()).get(path);
+    if (!f) throw new Error('文件不在了：' + path);
+    if (!this.texts.has(f.sha)) this.texts.set(f.sha, dec.decode(fromB64((await gh(`${this.base}/git/blobs/${f.sha}`)).content)));
+    return this.texts.get(f.sha);
+  }
+  async image(sha) {
+    if (!this.blobs.has(sha)) this.blobs.set(sha, gh(`${this.base}/git/blobs/${sha}`, { raw: true }).then(b => URL.createObjectURL(new Blob([b], { type: 'image/jpeg' }))).catch(e => { this.blobs.delete(sha); throw e; }));
+    return this.blobs.get(sha);
+  }
+  /* 把一组改动合成一次提交。
+     changes: { path, text } | { path, blob(File) } | { path, sha }（改名用）| { path, remove: true }
+     expect: { 路径: 打开时的 sha，新文件为 null }，如果期间别处改过就停下来，不覆盖。 */
+  async commit(changes, message, expect = {}, progress = () => {}) {
+    const ready = [];
+    let n = 0; const total = changes.filter(c => c.blob).length;
+    for (const c of changes) {
+      if (!c.blob) { ready.push(c); continue; }
+      progress(`上传照片 ${++n}/${total}…`);
+      const b = await gh(`${this.base}/git/blobs`, { method: 'POST', body: { encoding: 'base64', content: toB64(await c.blob.arrayBuffer()) } });
+      ready.push({ path: c.path, sha: b.sha });
+    }
+    progress('提交…');
+    for (let attempt = 0; ; attempt++) {
+      const parent = await this.head(), now = await this.tree(parent);
+      for (const [path, sha] of Object.entries(expect)) {
+        const cur = now.files.get(path)?.sha ?? null;
+        if (cur !== sha) { this.files = now.files; throw Object.assign(new Error(sha === null ? '已经有同名的文件了，换个标题或文件名' : '这个文件在别处被改过了，为免覆盖，没有上传'), { conflict: true }); }
+      }
+      const tree = await gh(`${this.base}/git/trees`, { method: 'POST', body: { base_tree: now.sha, tree: ready.map(c => {
+        const e = { path: c.path, mode: '100644', type: 'blob' };
+        if (c.remove) e.sha = null; else if (c.sha) e.sha = c.sha; else e.content = c.text;
+        return e;
+      }) } });
+      const made = await gh(`${this.base}/git/commits`, { method: 'POST', body: { message, tree: tree.sha, parents: [parent] } });
+      try { await gh(`${this.base}/git/refs/heads/main`, { method: 'PATCH', body: { sha: made.sha, force: false } }); }
+      catch (e) { if (e.status === 422 && attempt < 2) continue; throw e; }
+      this.files = (await this.tree(made.sha)).files;
+      return made.sha;
+    }
+  }
+  async run(sha) { const r = await gh(`${this.base}/actions/runs?branch=main&per_page=1${sha ? '&head_sha=' + sha : ''}`); return r.workflow_runs[0] || null; }
+}
+
+/* ---------- 文件开头 ---------- */
+/* 只改动动过的那几行，其他行（包括注释）原样保留 */
+const quote = s => JSON.stringify(String(s));
+const unquote = s => {
+  s = s.trim();
+  if (s[0] === '"') { try { return JSON.parse(s.replace(/("(?:[^"\\]|\\.)*").*/, '$1')); } catch { return s; } }
+  if (s[0] === "'") return s.slice(1, s.lastIndexOf("'")).replace(/''/g, "'");
+  return s.replace(/\s+#.*$/, '');
+};
+class Doc {
+  constructor(text) {
+    const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+    this.lines = m ? m[1].split(/\r?\n/) : [];
+    const rest = m ? text.slice(m[0].length) : text;
+    this.gap = m ? /^(?:[ \t]*\r?\n)*/.exec(rest)[0] : '\n';
+    this.body = m ? rest.slice(this.gap.length) : rest;
+  }
+  at(key) { return this.lines.findIndex(l => l.startsWith(key + ':')); }
+  raw(key) { const i = this.at(key); return i < 0 ? '' : this.lines[i].slice(key.length + 1).trim(); }
+  get(key) { return unquote(this.raw(key)); }
+  set(key, raw) { // raw 是写进文件的原文；null 表示删掉这一行
+    const i = this.at(key);
+    if (raw === null) { if (i >= 0) this.lines.splice(i, 1); }
+    else if (i >= 0) this.lines[i] = `${key}: ${raw}`;
+    else this.lines.push(`${key}: ${raw}`);
+  }
+  put(key, value) { if (this.get(key) !== value) this.set(key, value === '' ? null : quote(value)); }
+  list(key) { return (this.raw(key).match(/"(?:[^"\\]|\\.)*"|'[^']*'|[^\[\],\s][^\[\],]*/g) || []).map(unquote).filter(Boolean); }
+  /* 下面这种块：  photos:\n  - file: a.jpg\n    caption: "…" */
+  span(key) { const s = this.at(key); if (s < 0) return null; let e = s + 1; while (e < this.lines.length && /^(\s+\S|-\s|\s*$)/.test(this.lines[e])) e++; return [s, e]; }
+  items(key) {
+    const r = this.span(key), out = []; if (!r) return out;
+    for (const l of this.lines.slice(r[0] + 1, r[1])) {
+      const m = /^\s*(-\s+)?([\w-]+):\s*(.*)$/.exec(l); if (!m) continue;
+      if (m[1]) out.push({});
+      if (out.length) out[out.length - 1][m[2]] = unquote(m[3]);
+    }
+    return out;
+  }
+  setItems(key, items) {
+    const lines = [`${key}:`];
+    for (const it of items) Object.entries(it).forEach(([k, v], i) => lines.push(`${i ? '    ' : '  - '}${k}: ${k === 'file' ? v : quote(v)}`));
+    const r = this.span(key);
+    if (r) this.lines.splice(r[0], r[1] - r[0], ...lines); else this.lines.push(...lines);
+  }
+  toString() { return `---\n${this.lines.join('\n')}\n---\n${this.gap}${this.body.replace(/\s+$/, '')}${this.body.trim() ? '\n' : ''}`; }
+}
+
+/* 文件名：去掉系统不允许的符号 */
+const safeName = s => s.replace(/[\\/:*?"<>|#%\u0000-\u001f]/g, '').replace(/^\.+/, '').trim().slice(0, 80);
+let pinyinReady;
+const loadPinyin = () => pinyinReady ||= new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'vendor/pinyin-pro.js'; s.onload = ok; s.onerror = () => { pinyinReady = null; no(new Error('拼音库没加载出来')); }; document.head.append(s); });
+async function toSlug(title) {
+  let s = title;
+  if (/[^\x00-\x7f]/.test(s)) { await loadPinyin(); s = pinyinPro.pinyin(s, { toneType: 'none', type: 'array', nonZh: 'consecutive', v: true }).join(' '); }
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70);
+}
+/* 日期还没到（Hugo 按 UTC 零点算，墨尔本上午也算“没到”）时，补一行 publishDate，否则文章不会出现在网站上 */
+function fixFuture(doc) {
+  const d = doc.get('date'); if (!d || doc.at('publishDate') >= 0) return;
+  const t = Date.parse(d.length === 10 ? d + 'T00:00:00Z' : d);
+  if (t > Date.now()) doc.set('publishDate', new Date(Date.now()).toISOString().slice(0, 10));
+}
+if (typeof module !== 'undefined') module.exports = { Doc, safeName, fixFuture };
