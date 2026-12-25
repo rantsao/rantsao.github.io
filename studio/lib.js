@@ -6,7 +6,7 @@ const API = 'https://api.github.com';
 const TZ = 'Australia/Melbourne';
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
 
-/* ---------- 加密：令牌和没上传的稿子都用密码加密后才存进浏览器 ---------- */
+/* ---------- 加密：令牌和没同步的稿子都用密码加密后才存进浏览器 ---------- */
 const enc = new TextEncoder(), dec = new TextDecoder();
 const toB64 = bytes => { let s = ''; const b = new Uint8Array(bytes); for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
 const fromB64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
@@ -14,10 +14,12 @@ const fromB64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCode
 const Vault = {
   key: null, token: null,
   exists: () => !!localStorage.getItem('studio:vault'),
-  async derive(pass, salt) {
-    const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  async bits(pass, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveBits']);
+    return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, 256);
   },
+  aes: bits => crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['encrypt', 'decrypt']),
+  async derive(pass, salt) { return this.aes(await this.bits(pass, salt)); },
   async seal(value) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     return toB64(iv) + '.' + toB64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, enc.encode(JSON.stringify(value))));
@@ -31,10 +33,14 @@ const Vault = {
     this.key = await this.derive(pass, salt); this.token = token;
     localStorage.setItem('studio:vault', JSON.stringify({ salt: toB64(salt), token: await this.seal(token) }));
   },
-  async unlock(pass) {
-    const v = JSON.parse(localStorage.getItem('studio:vault'));
-    this.key = await this.derive(pass, fromB64(v.salt));
-    try { this.token = await this.open(v.token); } catch { this.key = null; throw new Error('密码不对'); }
+  async unlock(pass) { // 返回钥匙原文，只有打开指纹解锁时才用得到
+    const v = JSON.parse(localStorage.getItem('studio:vault')), bits = await this.bits(pass, fromB64(v.salt));
+    if (!await this.enter(bits)) throw new Error('密码不对');
+    return bits;
+  },
+  async enter(bits) {
+    const old = this.key; this.key = await this.aes(bits);
+    try { this.token = await this.open(JSON.parse(localStorage.getItem('studio:vault')).token); return true; } catch { this.key = old; return false; }
   },
   async replaceToken(token) {
     const v = JSON.parse(localStorage.getItem('studio:vault'));
@@ -42,6 +48,51 @@ const Vault = {
     localStorage.setItem('studio:vault', JSON.stringify(v));
   },
   wipe() { Object.keys(localStorage).filter(k => k.startsWith('studio:')).forEach(k => localStorage.removeItem(k)); this.key = this.token = null; }
+};
+
+/* ---------- 指纹解锁 ----------
+   钥匙本身不直接存：安卓 app 里用手机安全硬件里的钥匙加密，浏览器里用通行密钥（WebAuthn PRF）加密，
+   两种都必须先验指纹或面容才能解开。密码始终可用。 */
+const Bio = {
+  salt: enc.encode('案头·指纹解锁·v1'),
+  get saved() { try { return JSON.parse(localStorage.getItem('studio:bio')); } catch { return null; } },
+  native: () => typeof window.AntouShell?.bioSave === 'function',
+  async available() {
+    if (this.native()) return AntouShell.bioAvailable();
+    try { return !window.AntouShell && !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
+  },
+  call: (name, data) => new Promise((ok, no) => {
+    window.bioDone = (err, out) => { window.bioDone = null; err ? no(Object.assign(new Error(err), { cancel: err === 'cancel', gone: err === 'gone' })) : ok(out); };
+    AntouShell[name](data);
+  }),
+  async web(fn) {
+    try { return await fn(); }
+    catch (e) { throw Object.assign(new Error(e.name === 'NotAllowedError' ? '没有验证成功' : e.message), { cancel: e.name === 'NotAllowedError' || e.name === 'AbortError' }); }
+  },
+  async prf(id) {
+    const c = await this.web(() => navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required',
+      allowCredentials: [{ type: 'public-key', id, transports: ['internal'] }], extensions: { prf: { eval: { first: this.salt } } } } }));
+    const out = c.getClientExtensionResults().prf?.results?.first;
+    if (!out) throw new Error('这个浏览器还不支持用指纹解锁，请继续用密码');
+    return Vault.aes(out);
+  },
+  async enable(bits) {
+    if (this.native()) { localStorage.setItem('studio:bio', JSON.stringify({ native: await this.call('bioSave', toB64(bits)) })); return; }
+    const c = await this.web(() => navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: location.hostname, name: '案头' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: '案头', displayName: '案头' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }, extensions: { prf: { eval: { first: this.salt } } } } }));
+    const r = c.getClientExtensionResults().prf;
+    if (!r?.enabled) throw new Error('这个浏览器还不支持用指纹解锁，请继续用密码');
+    const key = r.results?.first ? await Vault.aes(r.results.first) : await this.prf(c.rawId), iv = crypto.getRandomValues(new Uint8Array(12));
+    localStorage.setItem('studio:bio', JSON.stringify({ id: toB64(c.rawId), iv: toB64(iv), data: toB64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bits)) }));
+  },
+  async unlock() {
+    const s = this.saved; let bits;
+    if (s.native) { if (!this.native()) throw new Error('请用密码打开'); bits = fromB64(await this.call('bioOpen', s.native)); }
+    else bits = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(s.iv) }, await this.prf(fromB64(s.id)), fromB64(s.data));
+    if (!await Vault.enter(bits)) throw Object.assign(new Error(), { gone: true });
+  },
+  disable() { localStorage.removeItem('studio:bio'); }
 };
 
 /* 本机草稿：写到一半自动存在这台设备上 */
@@ -109,7 +160,7 @@ class Repo {
       const parent = await this.head(), now = await this.tree(parent);
       for (const [path, sha] of Object.entries(expect)) {
         const cur = now.files.get(path)?.sha ?? null;
-        if (cur !== sha) { this.files = now.files; throw Object.assign(new Error(sha === null ? '已经有同名的文件了，换个标题或文件名' : '这个文件在别处被改过了，为免覆盖，没有上传'), { conflict: true }); }
+        if (cur !== sha) { this.files = now.files; throw Object.assign(new Error(sha === null ? '已经有同名的文件了，换个标题或文件名' : '这个文件在别处被改过了，为免覆盖，没有同步'), { conflict: true }); }
       }
       const tree = await gh(`${this.base}/git/trees`, { method: 'POST', body: { base_tree: now.sha, tree: ready.map(c => {
         const e = { path: c.path, mode: '100644', type: 'blob' };

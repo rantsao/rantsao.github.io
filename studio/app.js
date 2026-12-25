@@ -43,6 +43,9 @@ function ask(text, yes, { danger, extra, no = '取消' } = {}) {
 }
 const tell = text => ask(text, '知道了', { no: null });
 
+/* 没有改动时点「同步」：拉一遍 GitHub 上最新的 */
+async function pull(repo) { await repo.load(true); dirty = false; status('已经是最新的'); route(); }
+
 /* 底部状态条：提交之后跟着 GitHub Actions，直到发布完 */
 let statusTimer, watching = 0;
 function status(kids, { keep, bad } = {}) {
@@ -80,7 +83,7 @@ addEventListener('hashchange', async () => {
   if (leave) { await leave(); dirty = false; }
   if (dirty) {
     const want = location.hash; history.replaceState(null, '', here || '#/');
-    if (!await ask('改动还没上传，离开就没有了。', '不要了，离开', { danger: true, no: '留下' })) return;
+    if (!await ask('改动还没同步，离开就没有了。', '不要了，离开', { danger: true, no: '留下' })) return;
     dirty = false; location.hash = want; return;
   }
   route();
@@ -122,15 +125,27 @@ function gate() {
   };
   const user = h('input', { type: 'text', autocomplete: 'username', value: '案头', hidden: true, readOnly: true });
   if (Vault.exists()) {
-    const pass = secret('pass', 'current-password');
-    $('#app').replaceChildren(h('main', { className: 'gate' }, h('h1', {}, '案头'),
+    const pass = secret('pass', 'current-password'), bio = !!Bio.saved;
+    const finger = btn('用指纹打开', async () => {
+      err.textContent = ''; finger.disabled = true;
+      try { await Bio.unlock(); return route(); }
+      catch (e) {
+        if (e.gone) { Bio.disable(); finger.hidden = true; err.textContent = '手机的指纹有变动，原来的指纹解锁作废了。用密码打开后，到「设置」里重新打开它。'; }
+        else if (!e.cancel) err.textContent = e.message || '没有打开，请用密码';
+      }
+      finger.disabled = false;
+    }, bio ? 'primary wide' : '', { hidden: !bio });
+    $('#app').replaceChildren(h('main', { className: 'gate' }, h('h1', {}, '案头'), finger,
       form([user, field('密码', pass)], '打开', () => Vault.unlock(pass.value)),
-      btn('忘了密码', async () => { if (await ask('只能清空重来：需要重新填 GitHub 令牌，这台设备上还没上传的稿子也会丢掉。已经上传的不受影响。', '清空', { danger: true })) { Vault.wipe(); gate(); } }, 'plain')));
-    return pass.focus();
+      btn('忘了密码', async () => { if (await ask('只能清空重来：需要重新填 GitHub 令牌，这台设备上还没同步的稿子也会丢掉。已经同步的不受影响。', '清空', { danger: true })) { Vault.wipe(); gate(); } }, 'plain')));
+    // 打开时直接弹指纹；自己点「锁上」之后不自动弹
+    if (bio && !sessionStorage.getItem('studio:locked')) return finger.click();
+    sessionStorage.removeItem('studio:locked');
+    return bio ? finger.focus() : pass.focus();
   }
   const token = secret('token', 'off', { placeholder: 'github_pat_…' }), a = secret('pass', 'new-password', { minLength: 8 }), b = secret('pass2', 'new-password', { minLength: 8 });
   $('#app').replaceChildren(h('main', { className: 'gate' }, h('h1', {}, '案头'), h('p', {}, '在这里管理原上草、荒原和给养。第一次用，需要一个 GitHub 令牌。'), tokenHelp(),
-    form([user, field('GitHub 令牌', token), field('给这台设备设一个密码', a, '至少 8 位。令牌和没上传的稿子会用它加密，存在这台设备上；每次打开时输入。'), field('再输一次密码', b)], '开始', async () => {
+    form([user, field('GitHub 令牌', token), field('给这台设备设一个密码', a, '至少 8 位。令牌和没同步的稿子会用它加密，存在这台设备上；每次打开时输入。'), field('再输一次密码', b)], '开始', async () => {
       if (a.value !== b.value) throw new Error('两次密码不一样');
       await checkToken(token.value.trim()); await Vault.create(token.value.trim(), a.value);
     })));
@@ -188,7 +203,7 @@ const list = (items, empty = '还没有') => items.length ? h('ul', { className:
   h('span', { className: 'title' }, p.title || '（没有标题）'), h('span', { className: 'muted' }, p.note ?? p.date.replace(/-/g, '.')))))) : h('p', { className: 'muted' }, empty);
 async function unfinished(all) {
   const local = [];
-  for (const id of Local.keys()) { const r = await Local.get(id); if (r) local.push({ title: r.f.title, href: (r.path ? '#/edit/' : '#/local/') + encodeURIComponent(id), note: (r.path ? '改动没上传 · ' : '只在这台设备 · ') + ago(r.at), at: r.at }); }
+  for (const id of Local.keys()) { const r = await Local.get(id); if (r) local.push({ title: r.f.title, href: (r.path ? '#/edit/' : '#/local/') + encodeURIComponent(id), note: (r.path ? '改动没同步 · ' : '只在这台设备 · ') + ago(r.at), at: r.at }); }
   const drafts = all.filter(p => p.draft).map(p => ({ ...p, note: '草稿' }));
   const rows = [...local.sort((a, b) => b.at - a.at), ...drafts];
   return rows.length ? [h('h2', {}, '没写完的'), list(rows)] : null;
@@ -207,7 +222,7 @@ async function writingView(section) {
   }
   draw();
   return [
-    head('写作', link('写新的', '#/new/' + (section || 'poems'), 'button primary')), q,
+    head('写作', btn('同步', e => busy(e.target, () => pull(W))), link('写新的', '#/new/' + (section || 'poems'), 'button primary')), q,
     h('div', { className: 'chips' }, [['', '全部'], ...Object.entries(SECTIONS)].map(([k, t]) => link(t, '#/writing' + (k && '/' + k), (section || '') === k ? 'on' : ''))),
     !section && await unfinished(all), box
   ];
@@ -241,7 +256,7 @@ async function editor(id, folder) {
     if (gone) return chain;
     if (same()) { Local.del(id); note.textContent = count(); return chain; }
     rec.at = Date.now();
-    return chain = chain.then(() => gone ? 0 : Local.set(id, rec)).then(() => { dirty = false; note.textContent = count() + ' · 已存在这台设备'; }).catch(() => { note.textContent = '这台设备存不下了，请尽快上传'; });
+    return chain = chain.then(() => gone ? 0 : Local.set(id, rec)).then(() => { dirty = false; note.textContent = count() + ' · 已存在这台设备'; }).catch(() => { note.textContent = '这台设备存不下了，请尽快同步'; });
   };
   const touch = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 500); note.textContent = count(); if (same()) dirty = false; };
   const bind = (key, props = {}) => h('input', { type: 'text', id: 'f-' + key, value: f[key], autocomplete: 'off', oninput: e => { f[key] = e.target.value; touch(); }, ...props });
@@ -301,7 +316,7 @@ async function editor(id, folder) {
     });
   }
   async function remove(b) {
-    if (isNew) { if (await ask('丢掉这篇没上传的稿子？找不回来。', '丢掉', { danger: true })) { gone = true; clearTimeout(timer); await chain; Local.del(id); dirty = false; go('#/writing'); } return; }
+    if (isNew) { if (await ask('丢掉这篇没同步的稿子？找不回来。', '丢掉', { danger: true })) { gone = true; clearTimeout(timer); await chain; Local.del(id); dirty = false; go('#/writing'); } return; }
     if (!await ask(`从网站上删掉《${src.get('title')}》？GitHub 的历史记录里还留有一份。`, '删掉', { danger: true })) return;
     await busy(b, async say => {
       const sha = await W.commit([{ path: id, remove: true }], `删除《${src.get('title')}》`, { [id]: files.get(id).sha }, say);
@@ -322,13 +337,13 @@ async function editor(id, folder) {
   desk.append(panel, view, h('aside', {},
     !page ? h('div', { className: 'grid' }, isNew ? field('放在', place) : [], field('写作日期', bind('date', { type: 'date' })), weightField) : '',
     !page ? h('details', {}, h('summary', {}, '更多'), slugField, field('地点', bind('place', { placeholder: '可不填' })), field('简介', bind('description', { placeholder: '可不填' })),
-      field('标签', bind('tags', { placeholder: '用逗号隔开' })), field('编辑日期', bind('lastmod', { type: 'date' }), '不填就按最后一次上传自动算')) : '',
+      field('标签', bind('tags', { placeholder: '用逗号隔开' })), field('编辑日期', bind('lastmod', { type: 'date' }), '不填就按最后一次同步自动算')) : '',
     h('details', {}, h('summary', {}, '排版提示'), h('ul', { className: 'hint' }, h('li', {}, '诗：换行就是换行，空一行是分节。'), h('li', {}, '小说、散文：空一行是分段；单独一行 --- 是场景分隔。'), h('li', {}, '*斜体*　**加粗**　> 引用　### 小标题'))),
     !page ? h('div', { className: 'row foot' }, live && btn('收回成草稿', async e => { const b = e.target; if (await ask(`把《${f.title}》从网站上收回？会变成草稿，之后可以再发布。`, '收回')) upload(b, true); }), btn(isNew ? '丢掉' : '删除', e => remove(e.target), 'danger')) : ''));
   return [
     h('header', { className: 'bar' }, h('div', { className: 'row' }, note), h('div', { className: 'row' }, toggle,
       !live && !page && btn('存草稿', e => upload(e.target, true)), btn(live ? '更新' : '发布', e => upload(e.target, false), 'primary'))),
-    saved && !isNew && h('p', { className: 'notice' }, '接着上次没上传的修改。 ', btn('放弃修改', async () => { if (await ask('恢复成网站上的版本？', '放弃修改', { danger: true })) { gone = true; clearTimeout(timer); await chain; Local.del(id); dirty = false; route(); } }, 'plain')),
+    saved && !isNew && h('p', { className: 'notice' }, '接着上次没同步的修改。 ', btn('放弃修改', async () => { if (await ask('恢复成网站上的版本？', '放弃修改', { danger: true })) { gone = true; clearTimeout(timer); await chain; Local.del(id); dirty = false; route(); } }, 'plain')),
     isDraft && h('p', { className: 'notice' }, '草稿：存在私有仓库里，网站上看不到。'),
     desk
   ];
@@ -372,7 +387,7 @@ async function seriesList() {
 }
 async function photosView() {
   const n = new Doc(await P.text(HOME)).items('photos').length, series = await seriesList();
-  return [head('照片', out('看网站', SITES.photo.url, 'button')),
+  return [head('照片', btn('同步', e => busy(e.target, () => pull(P))), out('看网站', SITES.photo.url, 'button')),
     list([{ title: 'Selected Works', href: '#/photos/selected', note: n + ' 张' }, { title: 'Bio', href: '#/photos/bio', note: '' }]),
     h('h2', {}, 'Personal 系列'), list(series.map(s => ({ title: s.title, href: '#/photos/series/' + encodeURIComponent(s.dir), note: s.draft ? '草稿' : s.year }))),
     h('div', { className: 'row' }, link('新建系列', '#/photos/new', 'button'))];
@@ -385,12 +400,12 @@ async function selectedView() {
     box.replaceChildren(...items.map((it, i) => h('figure', { className: it.blob ? 'fresh' : '' }, thumb(it), h('div', {},
       field('说明', h('input', { type: 'text', value: it.caption || '', placeholder: '地点, 年份. 胶卷.', oninput: e => { it.caption = e.target.value; dirty = true; } })),
       field('画面描述', h('input', { type: 'text', value: it.alt || '', placeholder: '给读屏软件用', oninput: e => { it.alt = e.target.value; dirty = true; } })),
-      h('div', { className: 'row' }, arrows(items, i, (a, b) => { dirty = true; draw(a, b); }), btn('拿掉', async () => { if (await ask('从 Selected Works 里拿掉这张？点「上传」后生效。', '拿掉')) { items.splice(items.indexOf(it), 1); dirty = true; draw(); } }, 'plain'))))));
+      h('div', { className: 'row' }, arrows(items, i, (a, b) => { dirty = true; draw(a, b); }), btn('拿掉', async () => { if (await ask('从 Selected Works 里拿掉这张？点「同步」后生效。', '拿掉')) { items.splice(items.indexOf(it), 1); dirty = true; draw(); } }, 'plain'))))));
     refocus(box, i, k);
   };
   draw();
-  const save = btn('上传', () => busy(save, async say => {
-    if (!dirty) throw new Error('没有改动');
+  const save = btn('同步', () => busy(save, async say => {
+    if (!dirty) return pull(P);
     if (!items.length) throw new Error('至少留一张');
     if (items.some(x => !x.caption?.trim())) throw new Error('有照片还没写说明');
     const changes = [], expect = { [HOME]: sha0 }, used = new Set([...files.keys()].filter(p => p.startsWith(SELECTED)).map(p => p.slice(SELECTED.length)));
@@ -417,12 +432,12 @@ async function seriesView(dir) {
   const on = k => e => { f[k] = e.target.value; dirty = true; };
   const draw = (i, k) => {
     box.replaceChildren(...pages.map((it, i) => h('figure', { className: it.blob ? 'fresh' : '' }, thumb(it), h('div', { className: 'row' }, arrows(pages, i, (a, b) => { dirty = true; draw(a, b); }), i ? h('span', { className: 'muted' }, i + 1) : h('span', { className: 'muted' }, '封面'),
-      btn('拿掉', async () => { if (await ask('从这个系列里拿掉这张？点「上传」后生效。', '拿掉')) { pages.splice(pages.indexOf(it), 1); dirty = true; draw(); } }, 'plain')))));
+      btn('拿掉', async () => { if (await ask('从这个系列里拿掉这张？点「同步」后生效。', '拿掉')) { pages.splice(pages.indexOf(it), 1); dirty = true; draw(); } }, 'plain')))));
     refocus(box, i, k);
   };
   draw();
   const upload = (b, draft) => busy(b, async say => {
-    if (!dirty && draft === isDraft) throw new Error('没有改动');
+    if (!dirty && !isNew && draft === isDraft) return pull(P);
     if (!f.title.trim()) throw new Error('还没写标题');
     if (!pages.length) throw new Error('还没有照片');
     if (!draft && (isNew || isDraft) && !await ask(`把「${f.title.trim()}」发布到网站上？所有人都能看到。`, '发布')) return;
@@ -453,7 +468,7 @@ async function seriesView(dir) {
     go('#/photos');
   });
   const area = k => h('textarea', { className: 'short', value: f[k], oninput: on(k) });
-  return [h('header', { className: 'bar' }, h('h1', {}, isNew ? '新建系列' : f.title), h('div', { className: 'row' }, (isNew || isDraft) && btn('存草稿', e => upload(e.target, true)), btn(isNew || isDraft ? '发布' : '上传', e => upload(e.target, false), 'primary'))),
+  return [h('header', { className: 'bar' }, h('h1', {}, isNew ? '新建系列' : f.title), h('div', { className: 'row' }, (isNew || isDraft) && btn('存草稿', e => upload(e.target, true)), btn(isNew || isDraft ? '发布' : '同步', e => upload(e.target, false), 'primary'))),
     isDraft && h('p', { className: 'notice' }, '草稿：网站上看不到。'),
     h('div', { className: 'grid' }, field('标题', h('input', { type: 'text', value: f.title, oninput: on('title') })), field('年份', h('input', { type: 'text', value: f.year, oninput: on('year') }))),
     field('英文介绍', area('en')), field('中文介绍', area('cn')),
@@ -467,8 +482,8 @@ async function bioView() {
     field('中文', h('textarea', { className: 'short', value: it.cn || '', oninput: e => { it.cn = e.target.value; dirty = true; } })),
     h('div', { className: 'row' }, arrows(items, i, () => { dirty = true; draw(); }), btn('删掉这段', () => { items.splice(i, 1); dirty = true; draw(); }, 'plain')))));
   draw();
-  const save = btn('上传', () => busy(save, async say => {
-    if (!dirty) throw new Error('没有改动');
+  const save = btn('同步', () => busy(save, async say => {
+    if (!dirty) return pull(P);
     const one = s => (s || '').replace(/\s*\n\s*/g, ' ').trim(), rows = items.map(x => ({ ...x, en: one(x.en), cn: one(x.cn) })).filter(x => x.en || x.cn);
     if (!rows.length) throw new Error('至少留一段');
     doc.setItems('lines', rows);
@@ -492,7 +507,7 @@ async function tracesView() {
     let text = await T.text(file), rows = text.split('\n'), sha0 = T.files.get(file).sha;
     const box = h('ul', { className: 'list rows' }), changed = new Set();
     const draw = () => box.replaceChildren(...rows.map((l, i) => l.trim() && !l.trim().startsWith('#') ? h('li', {}, h('span', { className: changed.has(l) ? 'title fresh' : 'title' }, show(l)), btn('去掉', () => { rows.splice(i, 1); changed.add('x'); mark(); draw(); }, 'plain')) : null).filter(Boolean));
-    const save = btn('上传', () => busy(save, async say => {
+    const save = btn('同步', () => busy(save, async say => {
       const sha = await T.commit([{ path: file, text: rows.join('\n').replace(/\n*$/, '\n') }], message, { [file]: sha0 }, say);
       dirty = false; follow(SITES.traces, sha); route();
     }), 'primary', { hidden: true });
@@ -519,6 +534,26 @@ async function tracesView() {
 }
 
 /* ---------- 设置 ---------- */
+function bioSetting() {
+  const box = h('div');
+  const draw = async () => {
+    const on = !!Bio.saved, can = on || await Bio.available();
+    box.replaceChildren(h('h2', {}, '指纹解锁'), !can
+      ? h('p', { className: 'hint' }, window.AntouShell && !Bio.native() ? '装上 1.2 版的安装包后就能用。' : '这台设备或浏览器用不了指纹解锁。')
+      : h('div', { className: 'row' }, on ? btn('关掉', () => { Bio.disable(); draw(); }) : btn('打开', enable, 'primary'), on && h('span', { className: 'muted' }, '已打开')),
+      can ? h('p', { className: 'hint' }, '打开案头时用指纹或面容代替密码。密码还是要记住：换指纹、换手机时用得到。') : '');
+  };
+  async function enable() {
+    const pass = secret('bio-pass', 'current-password'), err = h('p', { className: 'err', role: 'alert' });
+    pass.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#dlg .primary').click(); } };
+    if (!await ask('先输一次密码，确认是你。', '下一步', { extra: h('div', {}, field('密码', pass), err) })) return;
+    try { await Bio.enable(await Vault.unlock(pass.value)); status('指纹解锁打开了，下次打开案头就能用'); }
+    catch (e) { if (!e.cancel) await tell(e.message); }
+    draw();
+  }
+  draw();
+  return box;
+}
 function themeChips() {
   const box = h('div', { className: 'row' });
   const draw = () => box.replaceChildren(...[['auto', '自动'], ['light', '浅色'], ['dark', '深色']].map(([k, t]) => btn(t, () => { Theme.set(k); draw(); box.querySelector('.primary').focus(); }, Theme.get() === k ? 'primary' : '', { ariaPressed: String(Theme.get() === k) })));
@@ -530,12 +565,12 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e
 function settingsView() {
   const t = secret('token', 'off', { placeholder: 'github_pat_…' });
   const save = btn('换上', () => busy(save, async () => { await checkToken(t.value.trim()); await Vault.replaceToken(t.value.trim()); t.value = ''; status('令牌换好了'); }), 'primary');
-  return [head('设置', btn('锁上', async () => { if (dirty) return; Vault.key = Vault.token = null; location.reload(); })),
-    h('h2', {}, '深浅色'), themeChips(),
+  return [head('设置', btn('锁上', async () => { if (dirty) return; sessionStorage.setItem('studio:locked', 1); Vault.key = Vault.token = null; location.reload(); })),
+    bioSetting(), h('h2', {}, '深浅色'), themeChips(),
     installer && h('div', { className: 'row' }, btn('装到桌面', async () => { await installer.prompt(); installer = null; route(); }, 'primary')),
     h('h2', {}, '换 GitHub 令牌'), tokenHelp(), field('新令牌', t), h('div', { className: 'row' }, save),
-    h('h2', {}, '这台设备'), h('p', { className: 'hint' }, '令牌和没上传的稿子只存在这台设备上，用你的密码加密。不再用这台设备时，把它们清掉。'),
-    h('div', { className: 'row' }, btn('清空这台设备', async () => { if (await ask('清掉令牌和还没上传的稿子？已经上传的不受影响。', '清空', { danger: true })) { Vault.wipe(); location.hash = '#/'; gate(); } }, 'danger'))];
+    h('h2', {}, '这台设备'), h('p', { className: 'hint' }, '令牌和没同步的稿子只存在这台设备上，用你的密码加密。不再用这台设备时，把它们清掉。'),
+    h('div', { className: 'row' }, btn('清空这台设备', async () => { if (await ask('清掉令牌和还没同步的稿子？已经同步的不受影响。', '清空', { danger: true })) { Vault.wipe(); location.hash = '#/'; gate(); } }, 'danger'))];
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

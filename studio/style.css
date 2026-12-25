@@ -150,3 +150,7 @@ dialog p { margin: 0; } dialog::backdrop { background: rgb(20 16 10 / .5); }
   nav { padding-top: 10px; } .brand { padding-bottom: 6px; font-size: 20px; } nav a { min-height: 44px; }
   nav + main { padding-top: 12px; } #body { min-height: 40vh; }
 }
+
+.wide { width: 100%; margin: 10px 0 6px; }
+/* 手机：标题和按钮收在一行 */
+@media (max-width: 480px) { .bar { gap: 8px; } .bar h1 { font-size: 20px; } .bar button { padding: 0 13px; } }
