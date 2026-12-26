@@ -75,7 +75,7 @@ async function busy(button, fn) {
 }
 
 /* ---------- 路由 ---------- */
-let dirty = false, here = '', drawing = 0, leave = null;   // leave：离开编辑页前先把稿子存到本机
+let dirty = false, here = '', drawing = 0, leave = null, receive = null, placing = false, arrived = false;   // leave：离开编辑页前先把稿子存到本机
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
 addEventListener('hashchange', async () => {
@@ -91,12 +91,13 @@ addEventListener('hashchange', async () => {
 const TABS = [['#/', '总览'], ['#/writing', '写作'], ['#/photos', '照片'], ['#/traces', '给养'], ['#/settings', '设置']];
 const ROUTES = [
   [/^#\/writing(?:\/(\w+))?$/, writingView, 1], [/^#\/new\/(\w+)$/, newPiece, 1], [/^#\/edit\/(.+)$/, editor, 1], [/^#\/local\/(.+)$/, editor, 1],
-  [/^#\/photos$/, photosView, 2], [/^#\/photos\/selected$/, selectedView, 2], [/^#\/photos\/bio$/, bioView, 2], [/^#\/photos\/new$/, () => seriesView(null), 2], [/^#\/photos\/series\/(.+)$/, seriesView, 2],
+  [/^#\/photos$/, photosView, 2], [/^#\/share$/, shareView, 2], [/^#\/photos\/selected$/, selectedView, 2], [/^#\/photos\/bio$/, bioView, 2], [/^#\/photos\/new$/, () => seriesView(null), 2], [/^#\/photos\/series\/(.+)$/, seriesView, 2],
   [/^#\/traces$/, tracesView, 3], [/^#\/settings$/, settingsView, 4], [/^/, homeView, 0]
 ];
 async function route() {
   if (!Vault.token) return gate();
-  here = location.hash || '#/'; dirty = false; leave = null;
+  if (!arrived) { arrived = true; arrive(); }
+  here = location.hash || '#/'; dirty = false; leave = receive = null;
   const me = ++drawing;
   const [re, view, tab] = ROUTES.find(([r]) => r.test(here));
   const main = h('main', {}, h('p', { className: 'muted' }, '读取中…'));
@@ -125,7 +126,7 @@ function gate() {
   };
   const user = h('input', { type: 'text', autocomplete: 'username', value: '案头', hidden: true, readOnly: true });
   if (Vault.exists()) {
-    const pass = secret('pass', 'current-password'), bio = !!Bio.saved;
+    const pass = secret('pass', 'current-password'), bio = !!Bio.saved, waiting = h('p', { hidden: true });
     const finger = btn('用指纹打开', async () => {
       err.textContent = ''; finger.disabled = true;
       try { await Bio.unlock(); return route(); }
@@ -135,9 +136,10 @@ function gate() {
       }
       finger.disabled = false;
     }, bio ? 'primary wide' : '', { hidden: !bio });
-    $('#app').replaceChildren(h('main', { className: 'gate' }, h('h1', {}, '案头'), finger,
+    $('#app').replaceChildren(h('main', { className: 'gate' }, h('h1', {}, '案头'), waiting, finger,
       form([user, field('密码', pass)], '打开', () => Vault.unlock(pass.value)),
       btn('忘了密码', async () => { if (await ask('只能清空重来：需要重新填 GitHub 令牌，这台设备上还没同步的稿子也会丢掉。已经同步的不受影响。', '清空', { danger: true })) { Vault.wipe(); gate(); } }, 'plain')));
+    Inbox.count().then(n => { if (n) { waiting.textContent = `打开后就能放进这 ${n} 张照片。`; waiting.hidden = false; } }).catch(() => {});
     // 打开时直接弹指纹；自己点「锁上」之后不自动弹
     if (bio && !sessionStorage.getItem('studio:locked')) return finger.click();
     sessionStorage.removeItem('studio:locked');
@@ -365,12 +367,39 @@ function thumb(item) {
   else { img.load = () => P.image(item.sha).then(u => { img.src = u; }).catch(() => { img.alt = '没加载出来'; }); nextFrame.observe(img); }
   return img;
 }
+const sift = async files => {
+  const good = files.filter(f => /^image\/(jpeg|png)$/.test(f.type) && f.size && f.size < 40e6);
+  if (good.length < files.length) await tell(`有 ${files.length - good.length} 张没加进来：只收 JPG 和 PNG，每张不超过 40 MB。`);
+  return good;
+};
+/* 从相册分享过来的照片。正在编辑某个相册就直接加进去，否则先问放哪里 */
+let shared = [], arriving = Promise.resolve();
+const arrive = () => arriving = arriving.then(async () => {
+  if (!await Inbox.count()) return;
+  status('正在读取分享过来的照片…', { keep: true });
+  const good = await sift(await Inbox.take());
+  $('#status').hidden = true;
+  if (!good.length) return;
+  if (receive) { receive(good); return status(`加进来 ${good.length} 张，写好说明后点「同步」`); }
+  shared.push(...good); go('#/share');
+}).catch(e => { $('#status').hidden = true; return tell('分享过来的照片没读出来：' + e.message); });
+window.onShare = () => { if (Vault.token) arrive(); else if (Vault.exists()) gate(); };
+async function shareView() {
+  if (!shared.length) return [head('分享过来的照片'), h('p', { className: 'muted' }, '还没有。在相册里选好照片，点分享，选「案头」。')];
+  const to = href => e => { e.preventDefault(); placing = true; go(href); };
+  const row = (title, href, note) => h('li', {}, h('a', { href, onclick: to(href) }, h('span', { className: 'title' }, title), h('span', { className: 'muted' }, note)));
+  const series = await seriesList();
+  return [head(`${shared.length} 张照片放到哪里？`), h('div', { className: 'strip' }, shared.map(f => thumb({ blob: f }))),
+    h('ul', { className: 'list' }, row('Selected Works', '#/photos/selected', ''), series.map(s => row(s.title, '#/photos/series/' + encodeURIComponent(s.dir), s.year)), row('新建系列', '#/photos/new', '')),
+    h('p', { className: 'hint' }, '选好后还可以调顺序、写说明，点「同步」才会放到网站上。'),
+    h('div', { className: 'row' }, btn('不要了', () => { shared = []; go('#/photos'); }, 'plain'))];
+}
+/* 相册页面打开时，把刚才选好去处的照片放进来 */
+function accept(add) { receive = add; if (placing) { placing = false; add(shared.splice(0)); } }
 function pickPhotos(onadd) {
   const input = h('input', { type: 'file', accept: 'image/jpeg,image/png', multiple: true, hidden: true, onchange: async () => {
     const files = [...input.files]; input.value = '';
-    const good = files.filter(f => /^image\/(jpeg|png)$/.test(f.type) && f.size < 40e6);
-    if (good.length) onadd(good);
-    if (good.length < files.length) await tell('有些没加进来：只收 JPG 和 PNG，每张不超过 40 MB。');
+    const good = await sift(files); if (good.length) onadd(good);
   } });
   return [input, btn('加照片', () => input.click())];
 }
@@ -388,6 +417,7 @@ async function seriesList() {
 async function photosView() {
   const n = new Doc(await P.text(HOME)).items('photos').length, series = await seriesList();
   return [head('照片', btn('同步', e => busy(e.target, () => pull(P))), out('看网站', SITES.photo.url, 'button')),
+    shared.length > 0 && h('p', { className: 'notice' }, `还有 ${shared.length} 张分享过来的照片没放好。 `, link('去放', '#/share')),
     list([{ title: 'Selected Works', href: '#/photos/selected', note: n + ' 张' }, { title: 'Bio', href: '#/photos/bio', note: '' }]),
     h('h2', {}, 'Personal 系列'), list(series.map(s => ({ title: s.title, href: '#/photos/series/' + encodeURIComponent(s.dir), note: s.draft ? '草稿' : s.year }))),
     h('div', { className: 'row' }, link('新建系列', '#/photos/new', 'button'))];
@@ -404,6 +434,8 @@ async function selectedView() {
     refocus(box, i, k);
   };
   draw();
+  const add = fs => { items.push(...fs.map(blob => ({ blob, caption: '', alt: '' }))); dirty = true; draw(items.length - fs.length, 1); };
+  accept(add);
   const save = btn('同步', () => busy(save, async say => {
     if (!dirty) return pull(P);
     if (!items.length) throw new Error('至少留一张');
@@ -418,7 +450,7 @@ async function selectedView() {
     const sha = await P.commit(changes, '更新 Selected Works', expect, say);
     dirty = false; follow(SITES.photo, sha); go('#/photos');
   }), 'primary');
-  return [h('header', { className: 'bar' }, h('h1', {}, 'Selected Works'), h('div', { className: 'row' }, pickPhotos(fs => { items.push(...fs.map(blob => ({ blob, caption: '', alt: '' }))); dirty = true; draw(items.length - fs.length, 1); }), save)),
+  return [h('header', { className: 'bar' }, h('h1', {}, 'Selected Works'), h('div', { className: 'row' }, pickPhotos(add), save)),
     h('p', { className: 'hint' }, '原图只存在私有仓库；网站上的是压缩过的，去掉了拍摄地点和设备信息，并加了水印。'), box];
 }
 async function seriesView(dir) {
@@ -436,6 +468,8 @@ async function seriesView(dir) {
     refocus(box, i, k);
   };
   draw();
+  const add = fs => { pages.push(...fs.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })).map(blob => ({ blob }))); dirty = true; draw(pages.length - fs.length, 1); };
+  accept(add);
   const upload = (b, draft) => busy(b, async say => {
     if (!dirty && !isNew && draft === isDraft) return pull(P);
     if (!f.title.trim()) throw new Error('还没写标题');
@@ -473,7 +507,7 @@ async function seriesView(dir) {
     h('div', { className: 'grid' }, field('标题', h('input', { type: 'text', value: f.title, oninput: on('title') })), field('年份', h('input', { type: 'text', value: f.year, oninput: on('year') }))),
     field('英文介绍', area('en')), field('中文介绍', area('cn')),
     h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: f.purchase, onchange: e => { f.purchase = e.target.checked; dirty = true; } }), '显示「可购买」'),
-    h('header', {}, h('h2', {}, '照片'), h('div', { className: 'row' }, pickPhotos(fs => { pages.push(...fs.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })).map(blob => ({ blob }))); dirty = true; draw(pages.length - fs.length, 1); }))), box];
+    h('header', {}, h('h2', {}, '照片'), h('div', { className: 'row' }, pickPhotos(add))), box];
 }
 async function bioView() {
   const doc = new Doc(await P.text(BIO)), sha0 = P.files.get(BIO).sha, items = doc.items('lines'), box = h('div');

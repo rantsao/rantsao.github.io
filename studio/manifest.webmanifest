@@ -13,6 +13,12 @@
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
+  "share_target": {
+    "action": "/studio/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "files": [{ "name": "photos", "accept": ["image/jpeg", "image/png", ".jpg", ".jpeg", ".png"] }] }
+  },
   "shortcuts": [
     { "name": "写新的", "url": "/studio/#/new/poems" },
     { "name": "照片", "url": "/studio/#/photos" }

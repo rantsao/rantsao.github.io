@@ -154,3 +154,6 @@ dialog p { margin: 0; } dialog::backdrop { background: rgb(20 16 10 / .5); }
 .wide { width: 100%; margin: 10px 0 6px; }
 /* 手机：标题和按钮收在一行 */
 @media (max-width: 480px) { .bar { gap: 8px; } .bar h1 { font-size: 20px; } .bar button { padding: 0 13px; } }
+
+/* 分享过来的照片 */
+.strip { display: flex; gap: 10px; overflow-x: auto; margin: 6px 0 18px; } .strip img { flex: none; height: 180px; width: auto; max-width: 260px; object-fit: contain; }

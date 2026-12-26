@@ -47,7 +47,7 @@ const Vault = {
     v.token = await this.seal(token); this.token = token;
     localStorage.setItem('studio:vault', JSON.stringify(v));
   },
-  wipe() { Object.keys(localStorage).filter(k => k.startsWith('studio:')).forEach(k => localStorage.removeItem(k)); this.key = this.token = null; }
+  wipe() { Object.keys(localStorage).filter(k => k.startsWith('studio:')).forEach(k => localStorage.removeItem(k)); this.key = this.token = null; self.caches?.delete('studio-inbox').catch(() => {}); }
 };
 
 /* ---------- 指纹解锁 ----------
@@ -93,6 +93,41 @@ const Bio = {
     if (!await Vault.enter(bits)) throw Object.assign(new Error(), { gone: true });
   },
   disable() { localStorage.removeItem('studio:bio'); }
+};
+
+/* ---------- 从相册分享过来的照片 ---------- */
+const Inbox = {
+  native: () => typeof window.AntouShell?.shares === 'function',
+  async count() {
+    if (this.native()) return JSON.parse(AntouShell.shares()).length;
+    if (!self.caches || !await caches.has('studio-inbox')) return 0;
+    return (await (await caches.open('studio-inbox')).keys()).length;
+  },
+  /* 有的相册不报格式：看文件开头几个字节 */
+  async named(f) {
+    const b = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+    const type = b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : f.type === 'image/jpeg' || f.type === 'image/png' ? '' : f.type;
+    return new File([f], f.name, { type });
+  },
+  async take() { return Promise.all((await this.read()).map(this.named)); },
+  async read() {
+    const out = [];
+    if (this.native()) {
+      const list = JSON.parse(AntouShell.shares());
+      for (let i = 0; i < list.length; i++) {
+        const parts = []; let s;
+        if (!AntouShell.shareOpen(i)) { out.push(new File([], list[i].name)); continue; }
+        while ((s = AntouShell.shareRead())) { if (s === '!') { parts.length = 0; break; } parts.push(fromB64(s)); await new Promise(r => setTimeout(r)); }
+        out.push(new File(parts, list[i].name, { type: list[i].type }));
+      }
+      AntouShell.shareDone();
+      return out;
+    }
+    if (!await this.count()) return out;
+    const box = await caches.open('studio-inbox');
+    for (const k of await box.keys()) { const r = await box.match(k); out.push(new File([await r.blob()], decodeURIComponent(r.headers.get('X-Name') || 'photo'), { type: r.headers.get('Content-Type') })); await box.delete(k); }
+    return out;
+  }
 };
 
 /* 本机草稿：写到一半自动存在这台设备上 */
